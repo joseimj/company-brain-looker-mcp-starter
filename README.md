@@ -1,6 +1,5 @@
 # Company Brain Starter: Looker MCP + BigQuery Hybrid Search + Shared ACLs
 
-> **Disclaimer:** This repository is a reference blueprint provided "as-is" under the Apache 2.0 license for architectural evaluation and prototyping. It is not an officially supported Google Cloud product and is not covered by Google Cloud SLAs. Review all IAM, networking, and security controls with your security team before production deployment.
 
 ## Architecture Overview
 
