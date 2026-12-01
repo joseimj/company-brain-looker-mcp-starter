@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "looker": {
+      "httpUrl": "https://<LOOKER_INSTANCE_HOST>/mcp",
+      "oauth": {
+        "clientId": "<LOOKER_GEMINI_CLI_CLIENT_GUID>"
+      }
+    },
+    "company_brain_search": {
+      "httpUrl": "https://<CLOUD_RUN_OR_LB_HOST>/mcp",
+      "headers": {
+        "Authorization": "Bearer ${IDENTITY_PLATFORM_ID_TOKEN}"
+      }
+    },
+    "knowledge_catalog": {
+      "httpUrl": "https://dataplex.googleapis.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${GOOGLE_CLOUD_ACCESS_TOKEN}",
+        "x-goog-user-project": "<GCP_PROJECT_ID>"
+      }
+    }
+  }
+}

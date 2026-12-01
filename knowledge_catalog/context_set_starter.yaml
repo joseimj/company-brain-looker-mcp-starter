@@ -1,0 +1,75 @@
+# ==============================================================================
+# OPTIONAL: Knowledge Catalog Context Set Starter (Preview)
+#
+# Demonstrates how to package domain business concepts, operational rules, and
+# verified query templates spanning BigQuery and Looker into a bounded Context Set
+# (EntryGroup type="context-set") consumable via Knowledge Catalog Remote MCP
+# (https://dataplex.googleapis.com/mcp).
+#
+# Note: Context Sets complement (do NOT replace) BigQuery VECTOR_SEARCH over
+# meeting transcripts. Import via Data Agent Kit (`curate-context` / `kcmd`) or
+# Dataplex API (`dataplex.googleapis.com`).
+# ==============================================================================
+
+contextSet:
+  id: company-brain-revenue-meetings
+  displayName: Company Brain - Customer Meetings & CRM Metrics
+  description: >
+    Curated domain rules, entity-linking conventions, and verified query patterns
+    connecting unstructured meeting intelligence in BigQuery with governed CRM
+    metrics in Looker.
+
+entries:
+  - entryId: documents/concepts/canonical-entity-linking
+    entryType: projects/dataplex-types/locations/global/entryTypes/document
+    aspects:
+      dataplex-types.global.document:
+        type: concept
+      dataplex-types.global.overview:
+        content: |
+          ## Canonical Entity Linking
+          Always link meeting discussions to Salesforce Accounts via the 18-character
+          case-safe `sfdc_account_id` returned by `search_company_knowledge` or stored
+          in `company_brain.meeting_account_map`. Never join on raw account name strings.
+
+  - entryId: documents/policies/meeting-visibility-policy
+    entryType: projects/dataplex-types/locations/global/entryTypes/document
+    aspects:
+      dataplex-types.global.document:
+        type: knowledge-base
+      dataplex-types.global.overview:
+        content: |
+          ## Meeting Visibility & Access Control Policy
+          All structured meeting metrics must be queried through the Looker Explore
+          `company_brain/meetings_crm_intelligence`, and all unstructured transcript
+          searches must run through the `search_company_knowledge` MCP tool. Both paths
+          enforce identical meeting-level access via `company_brain.meeting_acl_principals`.
+
+  - entryId: queries/account-open-action-items-and-pipeline
+    entryType: projects/dataplex-types/locations/global/entryTypes/query-template
+    aspects:
+      dataplex-types.global.query-template:
+        intent: Retrieve open meeting action items alongside active Salesforce pipeline for a specific account.
+        nlQuery: What open action items and active pipeline do we have for Acme Corp?
+        sourceType: LOOKER
+        sourceDialect: LOOKER_QUERY
+        query: |
+          {
+            "model": "company_brain",
+            "explore": "meetings_crm_intelligence",
+            "fields": [
+              "sfdc_accounts.account_name",
+              "sfdc_accounts.total_arr_usd",
+              "sfdc_opportunities.open_pipeline_usd",
+              "meeting_action_items.open_action_item_count",
+              "meetings.meeting_count"
+            ],
+            "filters": {
+              "sfdc_accounts.account_id": "@sfdc_account_id"
+            }
+          }
+        parameters:
+          - name: sfdc_account_id
+            type: STRING
+            sampleValues:
+              - "001000000000001AAA"

@@ -1,0 +1,12 @@
+{
+  "resource": "https://YOUR_CLOUD_RUN_OR_LB_HOST",
+  "authorization_servers": [
+    "https://YOUR_LOOKER_INSTANCE_URL"
+  ],
+  "scopes_supported": [
+    "cors_api"
+  ],
+  "bearer_methods_supported": [
+    "header"
+  ]
+}

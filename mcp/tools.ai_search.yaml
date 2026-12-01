@@ -1,0 +1,120 @@
+# ==============================================================================
+# OPTIONAL PREVIEW VARIANT: BigQuery AI.SEARCH (mode => 'HYBRID', rerank => TRUE)
+# Uses Autonomous Embedding Generation (GA) + AI.SEARCH Hybrid Mode (Preview).
+# Swap this file in place of mcp/tools.yaml once you create knowledge_chunks_auto
+# via bigquery/02_autonomous_ai_search_preview.sql.
+# ==============================================================================
+
+kind: authService
+name: identity_platform
+type: generic
+authorizationServer: https://securetoken.google.com/${IDENTITY_PLATFORM_PROJECT_ID}
+audience: ${IDENTITY_PLATFORM_PROJECT_ID}
+mcpEnabled: true
+---
+kind: source
+name: company_brain_bq
+type: bigquery
+project: ${GCP_PROJECT_ID}
+location: ${BQ_LOCATION:US}
+writeMode: blocked
+allowedDatasets:
+  - ${BQ_DATASET_ID:company_brain}
+maxQueryResultRows: 50
+maximumBytesBilled: 1073741824
+sqlCommenter: true
+---
+kind: tool
+name: search_company_knowledge_hybrid
+type: bigquery-sql
+source: company_brain_bq
+annotations:
+  readOnlyHint: true
+  destructiveHint: false
+  idempotentHint: true
+  openWorldHint: false
+description: |
+  Performs ACL-enforced hybrid semantic + lexical search with semantic reranking
+  using BigQuery AI.SEARCH (mode => 'HYBRID', rerank => TRUE). Returns canonical
+  meeting_id and sfdc_account_id keys for cross-tool filtering with Looker MCP.
+authRequired:
+  - identity_platform
+parameters:
+  - name: caller_email
+    type: string
+    description: Verified end-user email extracted automatically from the Google Identity Platform JWT.
+    authServices:
+      - name: identity_platform
+        field: email
+  - name: caller_email_verified
+    type: boolean
+    description: Verified email boolean claim from the Google Identity Platform JWT (must be true).
+    allowedValues:
+      - true
+    authServices:
+      - name: identity_platform
+        field: email_verified
+  - name: query_text
+    type: string
+    description: Natural-language or keyword search query.
+  - name: source_type_filter
+    type: string
+    description: "Optional filter ('meeting_transcript', 'meeting_summary', 'github_doc', or empty string)."
+    required: false
+    default: ""
+    allowedValues:
+      - "^$"
+      - "^meeting_transcript$"
+      - "^meeting_summary$"
+      - "^github_doc$"
+  - name: top_k
+    type: integer
+    description: Maximum number of results to return (1 to 25; default 10).
+    required: false
+    default: 10
+    minValue: 1
+    maxValue: 25
+statement: |
+  SELECT
+    s.base.chunk_id,
+    s.base.source_type,
+    s.base.meeting_id,
+    s.base.sfdc_account_id,
+    s.base.doc_title,
+    s.base.doc_uri,
+    s.base.speaker_name,
+    CAST(s.base.chunk_date AS STRING) AS chunk_date,
+    s.base.chunk_text,
+    ROUND(s.rerank_score, 6) AS rerank_score,
+    ROUND(s.distance, 6) AS distance
+  FROM AI.SEARCH(
+    TABLE `${GCP_PROJECT_ID}.${BQ_DATASET_ID:company_brain}.knowledge_chunks_auto`,
+    'chunk_text',
+    @query_text,
+    mode => 'HYBRID',
+    top_k => 100,
+    distance_type => 'COSINE',
+    rerank => TRUE
+  ) AS s
+  WHERE @caller_email_verified IS TRUE
+    AND NULLIF(TRIM(@caller_email), '') IS NOT NULL
+    AND (
+      s.base.is_public_internal = TRUE
+      OR (
+        s.base.meeting_id IS NOT NULL
+        AND EXISTS (
+          SELECT 1
+          FROM `${GCP_PROJECT_ID}.${BQ_DATASET_ID:company_brain}.meeting_acl_principals` AS acl
+          WHERE acl.meeting_id = s.base.meeting_id
+            AND acl.principal_id = LOWER(NULLIF(TRIM(@caller_email), ''))
+        )
+      )
+    )
+    AND (NULLIF(TRIM(@source_type_filter), '') IS NULL OR s.base.source_type = TRIM(@source_type_filter))
+  ORDER BY s.rerank_score DESC, s.distance ASC
+  LIMIT LEAST(GREATEST(COALESCE(@top_k, 10), 1), 25);
+---
+kind: toolset
+name: company_brain_search
+tools:
+  - search_company_knowledge_hybrid

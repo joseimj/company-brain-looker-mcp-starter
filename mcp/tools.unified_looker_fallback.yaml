@@ -1,0 +1,247 @@
+# ==============================================================================
+# OPTIONAL FALLBACK: Single Self-Hosted MCP Toolbox Combining Looker + BigQuery
+#
+# Use ONLY if you are on customer-hosted Looker (where Looker-managed MCP Server
+# is unavailable) OR require a single consolidated MCP endpoint and accept
+# self-hosting MCP Toolbox without a GCP SLA.
+#
+# IMPORTANT AUTH HEADER SEPARATION:
+#   - Because Looker `use_client_oauth: true` reads the standard `Authorization`
+#     header (carrying a Looker OAuth 2.1 access token), the Identity Platform
+#     authService MUST set `mcpEnabled: false` and receive its JWT via the custom
+#     HTTP header `identity_platform_token: <IDENTITY_PLATFORM_ID_TOKEN>`.
+#   - Deploy with: `--config /app/config/tools.yaml --mcp-prm-file /app/config/prm.json`
+# ==============================================================================
+
+kind: authService
+name: identity_platform
+type: generic
+authorizationServer: https://securetoken.google.com/${IDENTITY_PLATFORM_PROJECT_ID}
+audience: ${IDENTITY_PLATFORM_PROJECT_ID}
+mcpEnabled: false
+---
+kind: source
+name: looker_source
+type: looker
+base_url: ${LOOKER_BASE_URL}
+verify_ssl: ${LOOKER_VERIFY_SSL:true}
+timeout: 600s
+use_client_oauth: "true"
+show_hidden_models: false
+show_hidden_explores: false
+show_hidden_fields: false
+---
+kind: source
+name: company_brain_bq
+type: bigquery
+project: ${GCP_PROJECT_ID}
+location: ${BQ_LOCATION:US}
+writeMode: blocked
+allowedDatasets:
+  - ${BQ_DATASET_ID:company_brain}
+maxQueryResultRows: 50
+maximumBytesBilled: 1073741824
+sqlCommenter: true
+---
+kind: tool
+name: looker_get_models
+type: looker-get-models
+source: looker_source
+description: Lists LookML models authorized for the authenticated Looker user.
+---
+kind: tool
+name: looker_get_explores
+type: looker-get-explores
+source: looker_source
+description: Lists Explores in a LookML model.
+---
+kind: tool
+name: looker_get_explore
+type: looker-get-explore
+source: looker_source
+description: Retrieves Explore metadata including always_filter and conditionally_filter constraints.
+---
+kind: tool
+name: looker_get_dimensions
+type: looker-get-dimensions
+source: looker_source
+description: Lists dimensions (with descriptions and synonyms) in a Looker Explore.
+---
+kind: tool
+name: looker_get_measures
+type: looker-get-measures
+source: looker_source
+description: Lists measures (with descriptions and synonyms) in a Looker Explore.
+---
+kind: tool
+name: looker_query
+type: looker-query
+source: looker_source
+description: Runs a governed semantic-layer query against Looker using the caller's Looker OAuth token.
+---
+kind: tool
+name: search_company_knowledge
+type: bigquery-sql
+source: company_brain_bq
+annotations:
+  readOnlyHint: true
+  destructiveHint: false
+  idempotentHint: true
+  openWorldHint: false
+description: |
+  ACL-enforced hybrid retrieval over BigQuery meeting transcripts and GitHub docs.
+  Requires Google Identity Platform JWT in the `identity_platform_token` HTTP header.
+authRequired:
+  - identity_platform
+parameters:
+  - name: caller_email
+    type: string
+    description: Verified email extracted from `identity_platform_token` JWT.
+    authServices:
+      - name: identity_platform
+        field: email
+  - name: caller_email_verified
+    type: boolean
+    description: Verified email boolean claim from `identity_platform_token` JWT (must be true).
+    allowedValues:
+      - true
+    authServices:
+      - name: identity_platform
+        field: email_verified
+  - name: query_text
+    type: string
+    description: Natural-language search query.
+  - name: keyword_filter
+    type: string
+    description: Optional exact lexical terms boosted via BigQuery SEARCH().
+    required: false
+    default: ""
+  - name: top_k
+    type: integer
+    description: Maximum chunks to return (1 to 25; default 10).
+    required: false
+    default: 10
+    minValue: 1
+    maxValue: 25
+statement: |
+  WITH
+    normalized_caller AS (
+      SELECT
+        CASE
+          WHEN @caller_email_verified IS TRUE THEN LOWER(NULLIF(TRIM(@caller_email), ''))
+          ELSE NULL
+        END AS principal_id
+    ),
+    query_embedding AS (
+      SELECT ml_generate_embedding_result AS embedding
+      FROM ML.GENERATE_EMBEDDING(
+        MODEL `${GCP_PROJECT_ID}.${BQ_DATASET_ID:company_brain}.text_embedding_model`,
+        (
+          SELECT TRIM(@query_text) AS content
+          WHERE NULLIF(TRIM(@query_text), '') IS NOT NULL
+        ),
+        STRUCT('RETRIEVAL_QUERY' AS task_type)
+      )
+      WHERE LENGTH(COALESCE(ml_generate_embedding_status, '')) = 0
+    ),
+    semantic_hits AS (
+      SELECT
+        vs.base.chunk_id,
+        vs.base.source_type,
+        vs.base.meeting_id,
+        vs.base.sfdc_account_id,
+        vs.base.doc_uri,
+        vs.base.doc_title,
+        vs.base.chunk_date,
+        vs.base.chunk_text,
+        vs.distance,
+        ROW_NUMBER() OVER (ORDER BY vs.distance ASC) AS semantic_rank
+      FROM VECTOR_SEARCH(
+        TABLE `${GCP_PROJECT_ID}.${BQ_DATASET_ID:company_brain}.knowledge_chunks`,
+        'embedding',
+        TABLE query_embedding,
+        top_k => 150,
+        distance_type => 'COSINE'
+      ) AS vs
+      CROSS JOIN normalized_caller nc
+      WHERE nc.principal_id IS NOT NULL
+        AND (
+          vs.base.is_public_internal = TRUE
+          OR (
+            vs.base.meeting_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1
+              FROM `${GCP_PROJECT_ID}.${BQ_DATASET_ID:company_brain}.meeting_acl_principals` acl
+              WHERE acl.meeting_id = vs.base.meeting_id
+                AND acl.principal_id = nc.principal_id
+            )
+          )
+        )
+    ),
+    lexical_hits AS (
+      SELECT
+        c.chunk_id,
+        c.source_type,
+        c.meeting_id,
+        c.sfdc_account_id,
+        c.doc_uri,
+        c.doc_title,
+        c.chunk_date,
+        c.chunk_text,
+        ROW_NUMBER() OVER (ORDER BY c.chunk_date DESC, c.chunk_id ASC) AS lexical_rank
+      FROM `${GCP_PROJECT_ID}.${BQ_DATASET_ID:company_brain}.knowledge_chunks` AS c
+      CROSS JOIN normalized_caller nc
+      WHERE nc.principal_id IS NOT NULL
+        AND REGEXP_CONTAINS(COALESCE(@keyword_filter, ''), r'[A-Za-z0-9]')
+        AND SEARCH(
+          (c.chunk_text, c.doc_title),
+          IF(
+            REGEXP_CONTAINS(COALESCE(@keyword_filter, ''), r'[A-Za-z0-9]'),
+            TRIM(@keyword_filter),
+            '__no_match_sentinel_9f3a__'
+          ),
+          analyzer => 'LOG_ANALYZER'
+        )
+        AND (
+          c.is_public_internal = TRUE
+          OR (
+            c.meeting_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1
+              FROM `${GCP_PROJECT_ID}.${BQ_DATASET_ID:company_brain}.meeting_acl_principals` acl
+              WHERE acl.meeting_id = c.meeting_id
+                AND acl.principal_id = nc.principal_id
+            )
+          )
+        )
+      QUALIFY lexical_rank <= 150
+    )
+  SELECT
+    COALESCE(s.chunk_id, l.chunk_id) AS chunk_id,
+    COALESCE(s.source_type, l.source_type) AS source_type,
+    COALESCE(s.meeting_id, l.meeting_id) AS meeting_id,
+    COALESCE(s.sfdc_account_id, l.sfdc_account_id) AS sfdc_account_id,
+    COALESCE(s.doc_title, l.doc_title) AS doc_title,
+    COALESCE(s.doc_uri, l.doc_uri) AS doc_uri,
+    CAST(COALESCE(s.chunk_date, l.chunk_date) AS STRING) AS chunk_date,
+    COALESCE(s.chunk_text, l.chunk_text) AS chunk_text,
+    ROUND(
+      COALESCE(1.0 / (60.0 + s.semantic_rank), 0.0)
+      + COALESCE(1.0 / (60.0 + l.lexical_rank), 0.0),
+      6
+    ) AS rrf_score
+  FROM semantic_hits s
+  FULL OUTER JOIN lexical_hits l ON s.chunk_id = l.chunk_id
+  ORDER BY rrf_score DESC
+  LIMIT LEAST(GREATEST(COALESCE(@top_k, 10), 1), 25);
+---
+kind: toolset
+name: company_brain_unified
+tools:
+  - looker_get_models
+  - looker_get_explores
+  - looker_get_explore
+  - looker_get_dimensions
+  - looker_get_measures
+  - looker_query
+  - search_company_knowledge

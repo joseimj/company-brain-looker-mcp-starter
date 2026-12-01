@@ -1,0 +1,33 @@
+# Copy to terraform.tfvars and replace placeholder values before running `make tf-plan`.
+# Never commit terraform.tfvars containing internal URLs or project IDs to public git.
+
+project_id                   = "my-company-brain-prod"
+region                       = "us-central1"
+bq_location                  = "US"
+bq_dataset_id                = "company_brain"
+bq_connection_id             = "vertex_ai_conn"
+identity_platform_project_id = "my-identity-platform-project"
+
+# Absolute HTTPS URL advertised in /.well-known/oauth-protected-resource (TOOLBOX_URL).
+# Use your internal/external Load Balancer domain, or update to the Cloud Run URI after first apply.
+toolbox_public_url = "https://mcp-search.internal.example.com"
+allowed_hosts      = "mcp-search.internal.example.com"
+allowed_origins    = "https://mcp-search.internal.example.com"
+
+# Defense-in-depth default: route through an internal or external Load Balancer + Cloud Armor.
+# Note: Do NOT place Cloud IAP in front of MCP Toolbox (not supported with MCP Auth).
+cloud_run_ingress = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
+
+# Optional Cloud Run IAM invokers (leave empty if enforcing via internal LB / private perimeter):
+invoker_members = [
+  # "serviceAccount:agent-orchestrator@my-company-brain-prod.iam.gserviceaccount.com",
+]
+
+# Optional: Enable Discovery Engine API + IAM if switching to mcp/tools.ai_search.yaml (Preview)
+enable_ai_search_rerank = false
+
+# Optional: Enable Knowledge Catalog Remote MCP (GA) + IAM bindings
+enable_knowledge_catalog = true
+knowledge_catalog_agent_members = [
+  # "group:company-brain-users@example.com",
+]
